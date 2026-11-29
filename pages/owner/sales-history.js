@@ -2,9 +2,11 @@ import { formatQty, uomPrecisionOf } from '../../components/CounterSale/domain/q
 import { useCurrencyDecimals } from '../../hooks/useCurrencyConfig';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useRouter } from 'next/router';
+import { isKitchenModuleEnabled, getCachedConfig } from '../../utils/moduleVisibility';
 import styled from 'styled-components';
 import Cookies from 'js-cookie';
 import api from '../../utils/api';
+import { isStockWarningError, confirmStockWarning } from '../../utils/stockWarning';
 import { useAuth } from '../../context/AuthContext';
 import { useNotification } from '../../context/NotificationContext';
 import DashboardLayout from '../../components/DashboardLayout';
@@ -735,7 +737,7 @@ export default function SalesHistoryPage() {
 
     setActionBusy(editingOrder.id);
     try {
-      const localKotPrint = typeof localPrintWillHandleKind === 'function' ? localPrintWillHandleKind('kot') : true;
+      const localKotPrint = isKitchenModuleEnabled(config || getCachedConfig()) && (typeof localPrintWillHandleKind === 'function' ? localPrintWillHandleKind('kot') : true);
       const payloadWithSkip = {
         ...updatedOrderData,
         skipAutoPrintKinds: Array.from(new Set([
@@ -743,7 +745,18 @@ export default function SalesHistoryPage() {
           ...(localKotPrint ? ['KOT'] : [])
         ]))
       };
-      const res = await api.patch(`/api/v1/orders/${editingOrder.id}`, payloadWithSkip);
+      let res;
+      try {
+        res = await api.patch(`/api/v1/orders/${editingOrder.id}`, payloadWithSkip);
+      } catch (stockErr) {
+        if (!isStockWarningError(stockErr)) throw stockErr;
+        const proceed = await confirmStockWarning(showConfirm, stockErr);
+        if (!proceed) {
+          notify('info', 'Order update cancelled.');
+          return;
+        }
+        res = await api.patch(`/api/v1/orders/${editingOrder.id}`, { ...payloadWithSkip, confirmStockWarning: true });
+      }
       const updateWarnings = res?.data?.warnings || res?.data?.data?.warnings || [];
       if (Array.isArray(updateWarnings) && updateWarnings.length > 0) {
         updateWarnings.forEach(warn => notify('warning', `⚠️ Stock Warning: ${warn}`));
