@@ -8,6 +8,8 @@ import {
   FaFileInvoiceDollar, FaLayerGroup, FaArrowRight, FaSpinner, FaEye, FaLock
 } from 'react-icons/fa';
 import api from '../../utils/api';
+import { useAuth } from '../../context/AuthContext';
+import { getLocalISOString, businessTimeToUtc } from '../../utils/timezoneUtils';
 import NiceSelect from '../NiceSelect';
 import PremiumDateTimePicker from '../PremiumDateTimePicker';
 import {
@@ -80,17 +82,28 @@ export default function PurchaseBillScanModal({
   toast = () => { },
 }) {
   const currencyDecimals = useCurrencyDecimals();
+  const { timezone } = useAuth();
   const [step, setStep] = useState('upload'); // 'upload' | 'scanning' | 'review' | 'saving'
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
   const [scanProgressText, setScanProgressText] = useState('Reading document...');
   const [error, setError] = useState(null);
 
+  // Validation messages must render inside this modal: the page-level toast sits behind the modal overlay
+  const [notice, setNotice] = useState(null);
+  const noticeTimer = useRef(null);
+  const notify = (message) => {
+    setNotice(message);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(null), 5000);
+  };
+  useEffect(() => () => clearTimeout(noticeTimer.current), []);
+
   // Bill Header Data
   const [selectedVendorId, setSelectedVendorId] = useState('');
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [purchaseDate, setPurchaseDate] = useState(() => toLocalInputValue(new Date()));
+  const [purchaseDate, setPurchaseDate] = useState(() => (timezone ? getLocalISOString(timezone) : toLocalInputValue(new Date())));
   const [detectedSupplierName, setDetectedSupplierName] = useState('');
   const [rawBillTotals, setRawBillTotals] = useState({ subtotal: 0, taxTotal: 0, grandTotal: 0 });
 
@@ -291,7 +304,7 @@ export default function PurchaseBillScanModal({
               invoiceUnit: res.invoiceUnit,
             };
           })(),
-          unitPrice: it.unitPrice || 0,
+          unitPrice: it.unitPrice > 0 ? it.unitPrice : '', // blank = price not read; user must enter it
           taxRate: it.taxRate || 0,
           lineTotal: it.lineTotal || (it.quantity * it.unitPrice),
           oldCostPrice: matchedProduct?.costPrice || 0,
@@ -459,7 +472,7 @@ export default function PurchaseBillScanModal({
       confidence: 'NEW',
       quantity: 1,
       unitOfMeasure: 'units',
-      unitPrice: 0,
+      unitPrice: '',
       taxRate: 0,
       lineTotal: 0,
       oldCostPrice: 0,
@@ -575,16 +588,23 @@ export default function PurchaseBillScanModal({
     !l.uomMatched && !(l.productId && l.productId !== '__NEW__')
   );
 
+  // A selected line with a blank / non-numeric price must not be silently treated as 0.
+  const lineMissingPrice = (lines) => lines.find(l =>
+    l.unitPrice === '' || l.unitPrice == null || !Number.isFinite(Number(l.unitPrice))
+  );
+
   // Option A: Populate PO Form
   const handleApplyToPurchaseOrder = async () => {
     const activeLines = billItems.filter(l => l.selected);
     if (activeLines.length === 0) {
-      toast('Please select at least one item from the bill', 'error');
+      notify('Please select at least one item from the bill', 'error');
       return;
     }
+    // No price check here: the PO form can be saved as a draft without prices.
+    // The form enforces prices when the order is confirmed or completed.
     const missingUom = lineMissingUom(activeLines);
     if (missingUom) {
-      toast(`Choose a UOM for "${missingUom.billName}" (bill unit: ${missingUom.invoiceUnit || 'not printed'})`, 'error');
+      notify(`Choose a UOM for "${missingUom.billName}" (bill unit: ${missingUom.invoiceUnit || 'not printed'})`, 'error');
       return;
     }
 
@@ -612,7 +632,8 @@ export default function PurchaseBillScanModal({
           productName: l.productName || l.billName,
           isIngredient: l.isIngredient,
           quantity: q,
-          unitPrice: p,
+          // keep a blank price blank so the PO form flags it on confirm/complete
+          unitPrice: Number.isFinite(parseFloat(l.unitPrice)) ? p : '',
           unitOfMeasure: l.unitOfMeasure,
           taxRate: t,
           taxAmount: taxAmt,
@@ -634,7 +655,9 @@ export default function PurchaseBillScanModal({
       onClose();
     } catch (err) {
       console.error('Error preparing lines for Purchase Order:', err);
-      setError(err?.response?.data?.message || err.message || 'Failed to prepare items for Purchase Order.');
+      const msg = err?.response?.data?.message || err.message || 'Failed to prepare items for Purchase Order.';
+      setError(msg);
+      notify(msg);
       setStep('review');
     }
   };
@@ -643,20 +666,25 @@ export default function PurchaseBillScanModal({
   const handleDirectComplete = async () => {
     const activeLines = billItems.filter(l => l.selected);
     if (!selectedVendorId) {
-      toast('Please select a Supplier / Vendor', 'error');
+      notify('Please select a Supplier / Vendor', 'error');
       return;
     }
     if (!selectedWarehouseId) {
-      toast('Please select a Receiving Warehouse', 'error');
+      notify('Please select a Receiving Warehouse', 'error');
       return;
     }
     if (activeLines.length === 0) {
-      toast('Please select at least one item from the bill', 'error');
+      notify('Please select at least one item from the bill', 'error');
       return;
     }
     const missingUom = lineMissingUom(activeLines);
     if (missingUom) {
-      toast(`Choose a UOM for "${missingUom.billName}" (bill unit: ${missingUom.invoiceUnit || 'not printed'})`, 'error');
+      notify(`Choose a UOM for "${missingUom.billName}" (bill unit: ${missingUom.invoiceUnit || 'not printed'})`, 'error');
+      return;
+    }
+    const missingPrice = lineMissingPrice(activeLines);
+    if (missingPrice) {
+      notify(`Enter a cost price for "${missingPrice.productName || missingPrice.billName}"`, 'error');
       return;
     }
 
@@ -694,7 +722,8 @@ export default function PurchaseBillScanModal({
       const payload = {
         vendorId: selectedVendorId,
         warehouseId: selectedWarehouseId,
-        orderDate: new Date(purchaseDate).toISOString(),
+        // purchaseDate is a business-timezone wall-clock string; convert to the true UTC instant.
+        orderDate: businessTimeToUtc(purchaseDate, timezone) || new Date().toISOString(),
         orderStatus: 'COMPLETED',
         isReceived: true,
         paymentStatus: 'PAID',
@@ -718,7 +747,9 @@ export default function PurchaseBillScanModal({
       }
     } catch (err) {
       console.error('Direct purchase order creation failed:', err);
-      setError(err?.response?.data?.message || err.message || 'Failed to complete purchase order.');
+      const msg = err?.response?.data?.message || err.message || 'Failed to complete purchase order.';
+      setError(msg);
+      notify(msg);
       setStep('review');
     }
   };
@@ -1131,6 +1162,12 @@ export default function PurchaseBillScanModal({
         </div>
 
         {/* Modal Footer / Actions */}
+        {notice && (
+          <div className="footer-notice" role="alert" onClick={() => setNotice(null)}>
+            <FaExclamationTriangle /> <span>{notice}</span>
+          </div>
+        )}
+
         <div className="modal-footer">
           {step === 'review' && (
             <>
@@ -1160,12 +1197,17 @@ export default function PurchaseBillScanModal({
             </>
           )}
 
-          {step === 'saving' && (
-            <div className="saving-status">
-              <FaSpinner className="spinner-icon" /> Creating purchase order & updating stock...
-            </div>
-          )}
         </div>
+
+        {step === 'saving' && (
+          <div className="saving-overlay" role="status" aria-live="polite">
+            <div className="saving-overlay-box">
+              <FaSpinner className="spinner-icon" />
+              <div className="saving-overlay-title">Creating purchase order & updating stock...</div>
+              <div className="saving-overlay-sub">Please wait, do not close this window.</div>
+            </div>
+          </div>
+        )}
       </div>
 
       <style jsx>{`
@@ -1194,6 +1236,59 @@ export default function PurchaseBillScanModal({
           box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.3);
           overflow: hidden;
           border: 1px solid #e2e8f0;
+          position: relative;
+        }
+
+        .footer-notice {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 10px 16px;
+          background: #fef2f2;
+          border-top: 1px solid #fecaca;
+          color: #b91c1c;
+          font-size: 13px;
+          font-weight: 700;
+        }
+
+        .saving-overlay {
+          position: absolute;
+          inset: 0;
+          z-index: 50;
+          background: rgba(255, 255, 255, 0.85);
+          backdrop-filter: blur(2px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          cursor: wait;
+        }
+
+        .saving-overlay-box {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 6px;
+          padding: 28px 36px;
+          background: #ffffff;
+          border-radius: 16px;
+          border: 1px solid #e2e8f0;
+          box-shadow: 0 12px 32px rgba(15, 23, 42, 0.15);
+          text-align: center;
+        }
+
+        .saving-overlay-box :global(.spinner-icon) {
+          font-size: 36px;
+        }
+
+        .saving-overlay-title {
+          color: #ea580c;
+          font-weight: 700;
+          font-size: 15px;
+        }
+
+        .saving-overlay-sub {
+          color: #64748b;
+          font-size: 13px;
         }
 
         @media (max-width: 768px) {
