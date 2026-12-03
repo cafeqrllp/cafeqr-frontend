@@ -14,6 +14,8 @@ import PrintPlatformSetup from '../../components/PrintPlatformSetup';
 import { fileToBitmapGrid } from '../../utils/logoBitmap';
 import PrintLivePreview from '../../components/PrintLivePreview';
 import { invalidatePrintTemplateCache } from '../../utils/printTemplateSync';
+import { boldDefaults, syncBoldToLocalStorage } from '../../utils/printBoldOptions';
+import BoldTextPicker from '../../components/BoldTextPicker';
 import { clearAllPosCache } from '../../components/PosSale/services/posIndexedDb';
 import { setCachedConfig } from '../../utils/moduleVisibility';
 import { isNonFoodType } from '../../utils/businessTerms';
@@ -127,6 +129,9 @@ const DEFAULT_KOT_TEMPLATE = {
   header: '*** KOT ***',
   footer: '*** SEND TO KITCHEN ***',
   dailyBillNoFontSize: 'NORMAL',
+  remarksFontSize: 'NORMAL',
+  itemNotesFontSize: 'NORMAL',
+  ...boldDefaults('kot'),
 };
 
 const DEFAULT_RECEIPT_TEMPLATE = {
@@ -142,6 +147,8 @@ const DEFAULT_RECEIPT_TEMPLATE = {
   header: '*** TAX INVOICE ***',
   footer: '* THANK YOU! VISIT AGAIN !! *',
   dailyBillNoFontSize: 'NORMAL',
+  remarksFontSize: 'NORMAL',
+  ...boldDefaults('receipt'),
 };
 
 const DEFAULT_THERMAL_TEMPLATE = {
@@ -187,6 +194,7 @@ const DEFAULT_REGULAR_TEMPLATE = {
 
 const FONT_SIZE_OPTIONS = [
   { value: 'NORMAL', label: 'Normal (1x)' },
+  { value: 'ONE_HALF', label: 'Medium (1.5x)' },
   { value: 'DOUBLE_HEIGHT', label: 'Double Height (2H)' },
   { value: 'DOUBLE_WIDTH', label: 'Double Width (2W)' },
   { value: 'DOUBLE', label: 'Double (2x)' },
@@ -331,6 +339,9 @@ const syncThermalTemplateToLocalStorage = (documentKey, template) => {
   localStorage.setItem(`${prefix}FONT_SIZE`, template.fontSize || 'NORMAL');
   localStorage.setItem(`${prefix}TOTAL_FONT_SIZE`, template.totalFontSize || 'DOUBLE');
   localStorage.setItem(`${prefix}DAILY_BILL_NO_FONT_SIZE`, template.dailyBillNoFontSize || 'NORMAL');
+  localStorage.setItem(`${prefix}REMARKS_FONT_SIZE`, template.remarksFontSize || 'NORMAL');
+  localStorage.setItem(`${prefix}ITEM_NOTES_FONT_SIZE`, template.itemNotesFontSize || 'NORMAL');
+  syncBoldToLocalStorage(documentKey === 'KOT' ? 'kot' : 'receipt', template);
 };
 
 function syncPrintSettingsToLocalStorage(config) {
@@ -1106,12 +1117,22 @@ function ConfigurationsContent() {
           })}
         </div>
 
+        {(kind === 'kotTemplate' || kind === 'receiptTemplate') && (
+          <BoldTextPicker
+            kind={kind === 'kotTemplate' ? 'kot' : 'receipt'}
+            template={template}
+            onChange={(values) => setTemplateValues(kind, values)}
+          />
+        )}
+
         <div className="template-grid-fields">
           {[
             ['titleFontSize', 'Title font'],
             ['fontSize', 'Body font'],
             ['totalFontSize', 'Total font'],
             ['dailyBillNoFontSize', 'Daily bill no. font'],
+            ['remarksFontSize', kind === 'kotTemplate' ? 'Instructions font' : 'Remarks font'],
+            ...(kind === 'kotTemplate' ? [['itemNotesFontSize', 'Item notes font']] : []),
           ].map(([key, label]) => (
             <div key={key} className="input-group">
               <label className="group-lbl">{label}</label>
@@ -2303,10 +2324,13 @@ function ConfigurationsContent() {
                       config={config} 
                       onConfigChange={set} 
                    />
-                    <CashDrawerSettings
-                      enabled={!!config.pm_cash_drawer}
-                      canTest={canOpenCashDrawer === true || ['ADMIN', 'SUPER_ADMIN'].includes(String(userRole || '').toUpperCase())}
-                    />
+                    {/* Only shown when Cash Drawer is turned on under Configuration */}
+                    {!!config.pm_cash_drawer && (
+                      <CashDrawerSettings
+                        enabled
+                        canTest={canOpenCashDrawer === true || ['ADMIN', 'SUPER_ADMIN'].includes(String(userRole || '').toUpperCase())}
+                      />
+                    )}
                 </div>
              </div>
           )}
