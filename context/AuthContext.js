@@ -4,6 +4,7 @@ import { useRouter } from 'next/router';
 import api from '../utils/api';
 import { getFrontendCookieOptions } from '../utils/cookieOptions';
 import { resetPaymentTypesCache } from '../services/paymentApi';
+import { invalidatePrintTemplateCache } from '../utils/printTemplateSync';
 
 const AuthContext = createContext();
 
@@ -521,6 +522,14 @@ export const AuthProvider = ({ children }) => {
     removeStorageItem('termsAcceptedVersion', removeOptions);
     removeStorageItem('termsAcceptedAt', removeOptions);
     removeStorageItem('isDemo', removeOptions);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem('PRINT_UPI_ID');
+        window.localStorage.removeItem('PRINT_UPI_PAYEE_NAME');
+      } catch (e) {}
+      invalidatePrintTemplateCache();
+      window.dispatchEvent(new Event('cafeqr-config-updated'));
+    }
     
     setTermsAcceptedVersion(null);
     setTermsAcceptedAt(null);
@@ -572,6 +581,13 @@ export const AuthProvider = ({ children }) => {
 
   const switchBranch = (newOrgId, newOrgName, newTimezone, newPosType) => {
     resetPaymentTypesCache();
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem('PRINT_UPI_ID');
+        window.localStorage.removeItem('PRINT_UPI_PAYEE_NAME');
+      } catch (e) {}
+      invalidatePrintTemplateCache();
+    }
     setOrgId(newOrgId || null);
     setOrgName(newOrgName || null);
     setTimezone(newTimezone || null);
